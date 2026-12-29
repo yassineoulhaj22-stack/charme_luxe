@@ -424,6 +424,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
 <script src="charme-data.js" onerror="void 0"></script>
 </head>
 <body>
+<script>/* Page d'installation : on masque l'en-tête et le pied de page avant le premier rendu. */
+(function(){var r=(location.hash||"").replace(/^#\/?/,"").split("/")[0];if(!r||r==="application")document.documentElement.classList.add("install-only");})();</script>
 
 <!-- ================= PAGE D'ENTRÉE (une fois par visite) ================= -->
 <div class="intro" id="intro" hidden>
@@ -573,7 +575,7 @@ const DEMO = /[?&]demo=1/.test(location.search);
 const CHARME = {
   // ▼ À COMPLÉTER : numéro WhatsApp Business (indicatif + numéro, sans + ni espaces)
   //   Ex. "212661234567". Vide = les boutons affichent « numéro à configurer ».
-  whatsapp: "",
+  whatsapp: "+212642695329",
 
   // ▼ Lien du fichier APK Android (Google Drive, serveur, ou /charme.apk).
   //   Vide = le bouton prévient que l'application arrive et renvoie vers le site.
@@ -587,36 +589,137 @@ const CHARME = {
 
   instagram: "ch.collection.ma",
   email: "contact@charme.ma",
-  phone: "",
+  phone: "+212642695329",
   shipping: 40,
   freeShipping: 500,
   store: { name: "CHARME Rabat", addr: "Quartier Boutik, Avenue Mohammed VI", city: "Rabat", lat: 33.9565, lon: -6.8696 }
 };
 
-/* --------------------------- COUCHE DE DONNÉES ------------------------
-   Tout passe par DB. Aujourd'hui : localStorage (hors ligne, un navigateur).
-   Demain Firebase : seules les méthodes ci-dessous changent, le site
-   n'est pas touché.
+/* --------------------------- FIREBASE --------------------------------
+   Projet « charme-luxe ». Le catalogue, les réglages, les commandes, les
+   rendez-vous et la newsletter vivent dans Firestore. charme-data.js puis
+   le catalogue intégré restent le repli quand le réseau ou Firebase ne
+   répondent pas : le site ne tombe jamais en panne.
 
-   Contrat à réimplémenter avec Firestore :
-     DB.hydrate()         → getDocs(products / orders / bookings / settings)
-     DB.saveOrder(o)      → addDoc(collection(db,'orders'), o)
-     DB.updateOrder(i,p)  → updateDoc(doc(db,'orders',i), p)
-     DB.saveBooking(b)    → addDoc(collection(db,'bookings'), b)
-     DB.saveProducts(l)   → setDoc(...) par produit
-   Le démarrage appelle DB.hydrate() ; le passer en async suffit.
+   ▸ Configuration complète : le bloc firebaseConfig ci-dessous vient de la console
+     Firebase (application Web « charme-site »).
+   -------------------------------------------------------------------- */
+const FIREBASE = {
+  enabled: true,
+  webConfig: {
+    apiKey: "AIzaSyB0zwT9h_r3cBXQUFMOGGQGMiagjz9pkTg",
+    authDomain: "charme-luxe.firebaseapp.com",
+    projectId: "charme-luxe",
+    storageBucket: "charme-luxe.firebasestorage.app",
+    messagingSenderId: "550294614676",
+    appId: "1:550294614676:web:10a04786fc8e3ea9acfa81"
+  },
+  col: {
+    products: "products",
+    settings: "settings",   // settings/public : textes, catégories, offre, bannière
+    orders: "orders",       // lisibles par l'administration seulement
+    tracks: "tracks",       // suivi public : statut, sans donnée personnelle
+    bookings: "bookings",
+    news: "news"
+  }
+};
+
+/* Le SDK n'est chargé qu'au démarrage. Hors ligne, ou sans configuration,
+   le site continue avec son catalogue local. */
+const CLOUD = (() => {
+  const V = "10.12.2";
+  let db = null, auth = null, ready = false, failed = false;
+  const load = src => new Promise((ok, ko) => {
+    const sc = document.createElement("script");
+    sc.src = src; sc.async = true;
+    sc.onload = ok; sc.onerror = () => ko(new Error("SDK Firebase indisponible"));
+    document.head.appendChild(sc);
+  });
+  function config() {
+    const c = {};
+    Object.keys(FIREBASE.webConfig).forEach(k => { if (FIREBASE.webConfig[k]) c[k] = FIREBASE.webConfig[k]; });
+    return c;
+  }
+  async function init() {
+    if (ready) return db;
+    if (failed || !FIREBASE.enabled || !FIREBASE.webConfig.projectId) return null;
+    try {
+      if (!window.firebase) {
+        await load("https://www.gstatic.com/firebasejs/" + V + "/firebase-app-compat.js");
+        await load("https://www.gstatic.com/firebasejs/" + V + "/firebase-auth-compat.js");
+        await load("https://www.gstatic.com/firebasejs/" + V + "/firebase-firestore-compat.js");
+      }
+      const app = (window.firebase.apps && window.firebase.apps.length) ? window.firebase.app() : window.firebase.initializeApp(config());
+      db = window.firebase.firestore(app);
+      auth = window.firebase.auth(app);
+      /* Visiteur anonyme : la lecture du catalogue est publique et la
+         création d'une commande aussi. Si l'accès anonyme n'est pas
+         activé dans la console, on continue sans compte. */
+      try { if (!auth.currentUser) await auth.signInAnonymously(); } catch (e) {}
+      ready = true;
+      return db;
+    } catch (e) {
+      failed = true;
+      console.info("[CHARME] Firebase indisponible, catalogue local :", e && e.message);
+      return null;
+    }
+  }
+  return { init: init, get db() { return db; } };
+})();
+
+/* --------------------------- COUCHE DE DONNÉES ------------------------
+   DB garde exactement la même surface qu'avant : aucune vue ne change.
+   · catalogue, réglages, commandes, rendez-vous, newsletter → Firestore
+   · panier, favoris, compte client, langue → cet appareil (localStorage)
    ---------------------------------------------------------------------- */
 const DB = (() => {
   const K = {
     products: "charme.products", orders: "charme.orders", bookings: "charme.bookings",
     users: "charme.users", session: "charme.session", settings: "charme.settings",
-    cart: "charme.cart", wish: "charme.wish", news: "charme.news"
+    cart: "charme.cart", wish: "charme.wish", news: "charme.news",
+    mine: "charme.myorders", queue: "charme.queue"
   };
   const read = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  const data = { products: [], orders: [], bookings: [], settings: {} };
+  const clean = v => JSON.parse(JSON.stringify(v === undefined ? null : v)); // Firestore refuse undefined
+  const data = { products: [], orders: [], bookings: [], settings: {}, tracks: {}, miss: {}, mode: "local" };
+
+  /* Document public de suivi : ni nom, ni téléphone, ni adresse. */
+  function trackOf(o) {
+    return clean({
+      id: o.id, at: o.at, total: o.total, pay: o.pay, status: o.status,
+      city: (o.customer && o.customer.city) || "",
+      items: (o.items || []).map(i => ({ name: i.name, size: i.size || "", qty: i.qty, price: i.price })),
+      track: o.track || null, updated: new Date().toISOString()
+    });
+  }
+  function normTrack(t) {
+    return Object.assign({}, t, { customer: { name: "", phone: "", email: "", addr: "", city: t.city || "", cp: "", note: "" } });
+  }
+  function queueOrder(o) {
+    const q = read(K.queue, []).filter(x => x.id !== o.id);
+    q.push(clean(o));
+    write(K.queue, q);
+  }
+  /* Envoi d'une commande : le document complet (admin) + le suivi public.
+     En cas d'échec elle reste sur l'appareil et repart au prochain chargement. */
+  function pushOrder(o) {
+    const db = CLOUD.db;
+    if (!db) return queueOrder(o);
+    db.collection(FIREBASE.col.orders).doc(o.id).set(clean(o))
+      /* le suivi public ne doit jamais faire échouer la commande */
+      .then(() => db.collection(FIREBASE.col.tracks).doc(o.id).set(trackOf(o)).catch(() => {}))
+      .then(() => write(K.queue, read(K.queue, []).filter(x => x.id !== o.id)))
+      .catch(err => { console.info("[CHARME] commande gardée sur l'appareil :", err && err.message); queueOrder(o); });
+  }
+  function flush() {
+    if (!CLOUD.db) return;
+    read(K.queue, []).forEach(pushOrder);
+  }
+
   return {
     K, read, write, data,
+    get mode() { return data.mode; },
     hydrate() {
       const pub = (window.CHARME_DATA && window.CHARME_DATA.products) || null;
       const saved = read(K.products, null);
@@ -627,10 +730,80 @@ const DB = (() => {
       data.settings = Object.assign({}, (window.CHARME_DATA && window.CHARME_DATA.settings) || {}, read(K.settings, {}));
       return data;
     },
+    /* Catalogue et réglages en ligne, puis repeint. */
+    async cloud() {
+      const db = await CLOUD.init();
+      if (!db) return false;
+      try {
+        const [ps, st] = await Promise.all([
+          db.collection(FIREBASE.col.products).get(),
+          db.collection(FIREBASE.col.settings).doc("public").get().catch(() => null)
+        ]);
+        const list = ps.docs.map(d => Object.assign({}, d.data(), { id: d.id }));
+        if (list.length) {
+          list.sort((a, b) => (a.ord === undefined ? 0 : a.ord) - (b.ord === undefined ? 0 : b.ord));
+          data.products = list;
+          write(K.products, list);
+        }
+        if (st && st.exists) {
+          data.settings = Object.assign({}, st.data());
+          write(K.settings, data.settings);
+        }
+        data.mode = "cloud";
+        flush();
+        return true;
+      } catch (e) {
+        console.info("[CHARME] catalogue en ligne indisponible :", e && e.message);
+        return false;
+      }
+    },
     saveProducts(list) { data.products = list; write(K.products, list); },
-    saveOrder(o) { data.orders = [o, ...data.orders]; write(K.orders, data.orders); return o; },
-    updateOrder(id, patch) { data.orders = data.orders.map(o => o.id === id ? { ...o, ...patch } : o); write(K.orders, data.orders); },
-    saveBooking(b) { data.bookings = [b, ...data.bookings]; write(K.bookings, data.bookings); return b; },
+    saveOrder(o) {
+      data.orders = [o, ...data.orders];
+      write(K.orders, data.orders);
+      const mine = read(K.mine, []).filter(x => x !== o.id);
+      mine.unshift(o.id);
+      write(K.mine, mine.slice(0, 40));
+      pushOrder(o);
+      return o;
+    },
+    updateOrder(id, patch) {
+      data.orders = data.orders.map(o => o.id === id ? { ...o, ...patch } : o);
+      write(K.orders, data.orders);
+      const db = CLOUD.db;
+      if (db) {
+        db.collection(FIREBASE.col.orders).doc(id).set(clean(patch), { merge: true }).catch(() => {});
+        if (patch.status) db.collection(FIREBASE.col.tracks).doc(id).set({ status: patch.status, updated: new Date().toISOString() }, { merge: true }).catch(() => {});
+      }
+    },
+    saveBooking(b) {
+      data.bookings = [b, ...data.bookings];
+      write(K.bookings, data.bookings);
+      const db = CLOUD.db;
+      if (db) db.collection(FIREBASE.col.bookings).doc(b.id).set(clean(b)).catch(() => {});
+      return b;
+    },
+    /* Commande passée sur cet appareil, sinon son suivi public. */
+    order(id) {
+      const o = data.orders.find(x => x.id === id);
+      if (o) return o;
+      return data.tracks[id] ? normTrack(data.tracks[id]) : null;
+    },
+    missed(id) { return !!data.miss[id]; },
+    fetchTrack(id) {
+      if (data.tracks[id]) return Promise.resolve(true);
+      if (data.miss[id]) return Promise.resolve(false);
+      const done = ok => {
+        if (!ok) data.miss[id] = 1;
+        setTimeout(() => { if (typeof render === "function") render(); }, 0);
+        return ok;
+      };
+      if (!CLOUD.db) return Promise.resolve(done(false));
+      return CLOUD.db.collection(FIREBASE.col.tracks).doc(id).get()
+        .then(snap => { if (snap.exists) { data.tracks[id] = snap.data(); return true; } return false; })
+        .catch(() => false)
+        .then(done);
+    },
     cart: { get() { return read(K.cart, []); }, set(v) { write(K.cart, v); paintCounts(); } },
     wish: {
       get() { return read(K.wish, []); },
@@ -641,7 +814,13 @@ const DB = (() => {
     session() { return read(K.session, null); },
     setSession(u) { write(K.session, u); },
     news() { return read(K.news, []); },
-    addNews(e) { const n = read(K.news, []); n.push({ email: e, at: new Date().toISOString() }); write(K.news, n); }
+    addNews(e) {
+      const n = read(K.news, []);
+      n.push({ email: e, at: new Date().toISOString() });
+      write(K.news, n);
+      const db = CLOUD.db;
+      if (db) db.collection(FIREBASE.col.news).add({ email: e, at: new Date().toISOString() }).catch(() => {});
+    }
   };
 })();
 
@@ -730,13 +909,67 @@ function enterSite() {
   if (!i) return;
   i.classList.add("sortie");
   document.documentElement.classList.remove("intro-ouverte");
-  setTimeout(() => { i.hidden = true; i.classList.remove("sortie"); }, 460);
+  setTimeout(() => { i.hidden = true; i.classList.remove("sortie", "pret"); }, 460);
+}
+/* Écran « Bienvenue » : une fois par session, jamais sur la page d'installation. */
+function showIntro() {
+  const i = document.getElementById("intro");
+  if (!i) return;
+  i.hidden = false;
+  i.classList.remove("sortie", "pret");
+  document.documentElement.classList.add("intro-ouverte");
+  const ring = document.getElementById("intro-anneau");
+  if (ring) { ring.style.strokeDashoffset = "100"; requestAnimationFrame(() => { ring.style.strokeDashoffset = "0"; }); }
+  setTimeout(() => i.classList.add("pret"), 1600);
+}
+function introSeen() { try { return !!sessionStorage.getItem("charme.entered"); } catch (e) { return false; } }
+/* Page d'installation : ni en-tête, ni pied de page, ni navigation de boutique. */
+function isInstallRoute() {
+  const r = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
+  return !r || r === "application";
+}
+function paintChrome() {
+  const install = isInstallRoute();
+  document.documentElement.classList.toggle("install-only", install);
+  if (install) {
+    const i = document.getElementById("intro");
+    if (i) { i.hidden = true; i.classList.remove("sortie", "pret"); }
+    document.documentElement.classList.remove("intro-ouverte");
+  }
+}
+/* « Accéder au site » depuis la page d'installation : on entre dans le site
+   et l'écran Bienvenue s'affiche par-dessus. */
+function openSite() {
+  closeM();
+  if (!introSeen()) showIntro();
+  if (isInstallRoute()) location.hash = "#/accueil"; else render();
+  window.scrollTo({ top: 0, behavior: "instant" });
+  return false;
 }
 function openModal(html) { $("#modal").innerHTML = html; $("#ov").classList.add("on"); }
 function closeModal() { $("#ov").classList.remove("on"); }
 function waLink(msg) {
   if (!CHARME.whatsapp) { toast(L("Numéro WhatsApp à configurer", "WhatsApp number to be configured", "رقم واتساب غير مُعد"), true); return null; }
   return "https://wa.me/" + CHARME.whatsapp + "?text=" + encodeURIComponent(msg || L("Bonjour CHARME, je souhaite être conseillé(e).", "Hello CHARME, I would like some advice.", "مرحباً CHARME، أرغب في استشارة."));
+}
+/* Commande envoyée à la maison par WhatsApp : la fiche complète, prête à lire. */
+function dh(n) { return Number(n || 0).toLocaleString("fr-FR").replace(/\u202f|\u00a0/g, " ") + " DH"; }
+function orderWaText(o) {
+  const t = ["Bonjour CHARME, nouvelle commande " + o.id + ".", ""];
+  (o.items || []).forEach(i => t.push("• " + i.name + (i.size ? " · taille " + i.size : "") + " × " + i.qty + " : " + dh(i.price * i.qty)));
+  t.push("");
+  t.push("Total : " + dh(o.total) + (o.ship ? " (livraison " + dh(o.ship) + ")" : " (livraison offerte)"));
+  t.push("Paiement : à la livraison");
+  t.push("");
+  t.push("Client : " + o.customer.name);
+  t.push("Téléphone : " + o.customer.phone);
+  t.push("Adresse : " + o.customer.addr + ", " + o.customer.city + (o.customer.cp ? " " + o.customer.cp : ""));
+  if (o.customer.note) t.push("Note : " + o.customer.note);
+  return t.join("\n");
+}
+function orderWaLink(o) {
+  if (!CHARME.whatsapp) return null;
+  return "https://wa.me/" + CHARME.whatsapp + "?text=" + encodeURIComponent(orderWaText(o));
 }
 
 /* Icônes — trait fin, cohérentes avec la charte */
@@ -895,6 +1128,9 @@ body.ar .intro__nom{letter-spacing:0;font-size:12px}
 .intro.pret .intro__entrer{box-shadow:0 0 0 4px rgba(219,192,150,.12),0 14px 34px rgba(0,0,0,.45)}
 .intro__saut{margin-top:18px;font-size:12px;color:var(--muted2);border-bottom:1px solid var(--line);padding-bottom:2px}
 .intro__saut:hover{color:var(--or);border-color:var(--or)}
+/* Page d'installation (lien en bio) : rien du site autour. */
+html.install-only .hdr,html.install-only .ftr,html.install-only .mnav{display:none!important}
+html.install-only main{padding-bottom:0}
 @keyframes intro-apparait{from{opacity:0}}
 @keyframes intro-sort{to{opacity:0;transform:scale(1.03)}}
 @keyframes intro-pose{from{opacity:0;transform:translateY(10px) scale(.94)}to{opacity:1;transform:none}}
@@ -1063,7 +1299,7 @@ function card(p) {
     '<button style="margin-inline-start:auto;color:' + (w ? "var(--or)" : "var(--muted2)") + '" onclick="wish(' + "'" + p.id + "'" + ')" aria-label="Favoris">' +
     '<svg viewBox="0 0 24 24" style="width:16px;height:16px;stroke:currentColor;fill:' + (w ? "currentColor" : "none") + ';stroke-width:1.2"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z"/></svg></button>' +
     "</div>" +
-    '<button class="btn sm block" onclick="addCart(' + "'" + p.id + "'" + ',1)">' + L("Ajouter au panier", "Add to cart", "أضف إلى السلة") + "</button>" +
+    '<button class="btn sm block" onclick="quickAdd(' + "'" + p.id + "'" + ')">' + L("Ajouter au panier", "Add to cart", "أضف إلى السلة") + "</button>" +
     "</div></article>";
 }
 function wish(id) { DB.wish.toggle(id); render(); }
@@ -1204,8 +1440,8 @@ function vProduit(id) {
       : money(p.price)) +
       (offPrice(p) !== null ? '<span class="badge" dir="ltr" style="position:static;display:inline-block;margin-inline-start:10px;vertical-align:middle">-' + siteOffer().pct + "%</span>" : "") + "</div>" +
     '<p class="desc">' + esc(pick(p.d)) + "</p>" +
-    (p.sizes && p.sizes.length ? '<div class="mt3"><div class="eyebrow">' + L("Taille", "Size", "المقاس") + '</div><div class="sizes">' +
-      p.sizes.map((s, i) => '<button class="size' + (i === 0 ? " on" : "") + '" onclick="pickSize(this)">' + s + "</button>").join("") + "</div></div>" : "") +
+    (p.sizes && p.sizes.length ? '<div class="mt3"><div class="eyebrow" id="size-eb">' + L("Taille (obligatoire)", "Size (required)", "المقاس (إلزامي)") + '</div><div class="sizes">' +
+      p.sizes.map(s => '<button class="size" onclick="pickSize(this)">' + s + "</button>").join("") + "</div></div>" : "") +
     '<div class="buy"><div class="qty"><button onclick="qtyStep(-1)">−</button><span id="qv">1</span><button onclick="qtyStep(1)">+</button></div>' +
     '<button class="btn" style="flex:1" onclick="addFromPdp(' + "'" + p.id + "'" + ')">' + L("Ajouter au panier", "Add to cart", "أضف إلى السلة") + "</button>" +
     '<button class="btn ghost" onclick="wish(' + "'" + p.id + "'" + ')" aria-label="Favoris">' + icon("star", "width:17px;height:17px") + "</button></div>" +
@@ -1215,12 +1451,35 @@ function vProduit(id) {
     '<a class="btn dark sm" href="#/rendez-vous">' + L("Voir en boutique", "See it in boutique", "شاهده في المتجر") + "</a></div>" +
     "</div></div></div>";
 }
-function pickSize(btn) { btn.parentNode.querySelectorAll(".size").forEach(b => b.classList.remove("on")); btn.classList.add("on"); }
+function pickSize(btn) {
+  btn.parentNode.querySelectorAll(".size").forEach(b => b.classList.remove("on"));
+  btn.classList.add("on");
+  const eb = document.getElementById("size-eb");
+  if (eb) eb.style.color = "";
+}
 function qtyStep(d) { const q = $("#qv"); q.textContent = Math.max(1, Math.min(9, +q.textContent + d)); }
+function needsSize(p) { return !!(p && p.sizes && p.sizes.length); }
+function sizeWarning() {
+  const eb = document.getElementById("size-eb");
+  if (eb) eb.style.color = "var(--bad)";
+  const box = document.querySelector(".sizes");
+  if (box) box.scrollIntoView({ block: "center", behavior: "smooth" });
+  toast(L("Choisissez votre taille pour continuer.", "Choose your size to continue.", "اختر مقاسك للمتابعة."), true);
+}
 function addFromPdp(id) {
+  const p = P(id);
   const q = +($("#qv") ? $("#qv").textContent : 1);
   const sel = document.querySelector(".size.on");
+  if (needsSize(p) && !sel) return sizeWarning();
   addCart(id, q, sel ? sel.textContent : "");
+}
+function quickAdd(id) {
+  const p = P(id);
+  if (needsSize(p)) {
+    toast(L("Choisissez votre taille sur la fiche.", "Choose your size on the product page.", "اختر مقاسك في صفحة المنتج."));
+    return go("#/produit/" + id);
+  }
+  addCart(id, 1, "");
 }
 
 /* ------------------------------- PANIER ------------------------------- */
@@ -1252,7 +1511,8 @@ function vPanier() {
     '<div class="two"><div class="panel">' +
     lines.map((l, i) => '<div class="line">' + (l.p.img && IMG[l.p.img] ? '<img src="' + IMG[l.p.img] + '" alt="">' : '<span class="ph" aria-hidden="true">CH</span>') +
       '<div><div class="nm">' + esc(pick(l.p.n)) + "</div>" +
-      '<div class="sm">' + (l.size ? L("Taille ", "Size ", "المقاس ") + l.size + " · " : "") + money(unitPrice(l.p)) + "</div></div>" +
+      '<div class="sm">' + (l.size ? L("Taille ", "Size ", "المقاس ") + l.size + " · " : "") + money(unitPrice(l.p)) + "</div>" +
+      (needsSize(l.p) && !l.size ? '<div class="sm" style="color:var(--bad)"><a href="#/produit/' + l.p.id + '" style="color:inherit;border-bottom:1px solid currentColor">' + L("Taille à choisir", "Size to choose", "اختر المقاس") + "</a></div>" : "") + "</div>" +
       '<div class="rt"><div class="qty"><button onclick="stepQty(' + i + ',-1)">−</button><span>' + l.qty + '</span><button onclick="stepQty(' + i + ',1)">+</button></div>' +
       '<div style="text-align:end"><div class="pr" style="color:var(--or);font-size:15px">' + money(unitPrice(l.p) * l.qty) + "</div>" +
       '<button class="rm" onclick="rmCart(' + i + ')">' + L("Retirer", "Remove", "إزالة") + "</button></div></div></div>").join("") +
@@ -1350,6 +1610,11 @@ function placeOrder(e) {
     addr: $("#f-adr").value.trim(), city: $("#f-ville").value.trim(), cp: $("#f-cp").value.trim(), note: $("#f-note").value.trim()
   };
   if (!cust.name || !cust.phone || !cust.addr) return toast(L("Complétez vos coordonnées", "Please complete your details", "أكمل بياناتك"), true);
+  const noSize = lines.find(l => needsSize(l.p) && !l.size);
+  if (noSize) {
+    toast(L("Choisissez la taille : ", "Choose the size: ", "اختر المقاس: ") + pick(noSize.p.n), true);
+    return go("#/produit/" + noSize.p.id);
+  }
   const shipCost = t.sub >= CHARME.freeShipping ? 0 : CHARME.shipping;
   const order = {
     id: "CMD-" + Date.now().toString(36).toUpperCase().slice(-6),
@@ -1386,12 +1651,16 @@ function otpOk(code) {
 
 /* ------------------------------- CONFIRMATION ------------------------------- */
 function vConfirmation(id) {
-  const o = DB.data.orders.find(x => x.id === id) || DB.data.orders[0];
+  const o = DB.order(id) || DB.data.orders[0];
   if (!o) return vHome();
+  const wa = orderWaLink(o);
   return '<div class="wrap"><div class="confirm">' +
     '<div class="tick"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>' +
-    "<h1>" + L("Félicitations, votre commande est confirmée !", "Congratulations, your order is confirmed!", "تهانينا، تم تأكيد طلبك!") + "</h1>" +
-    '<p class="mut mt2">' + L("Un email et un SMS viennent de vous être envoyés.", "An email and an SMS have just been sent to you.", "تم إرسال بريد إلكتروني ورسالة نصية إليك.") + "</p>" +
+    "<h1>" + L("Merci, votre commande est enregistrée.", "Thank you, your order is registered.", "شكراً، تم تسجيل طلبك.") + "</h1>" +
+    '<p class="mut mt2">' + L("La maison vous appelle au numéro indiqué pour la confirmer. Livraison en 3 à 5 jours, paiement à la livraison : rien n'est débité en ligne.",
+      "The house calls you on the number you gave to confirm it. Delivery in 3 to 5 days, payment on delivery: nothing is charged online.",
+      "ستتصل بك الدار على الرقم الذي أدخلته لتأكيد الطلب. التوصيل في 3 إلى 5 أيام، والدفع عند الاستلام: لا يتم أي خصم عبر الإنترنت.") + "</p>" +
+    (wa ? '<a class="btn block mt3" href="' + wa + '" target="_blank" rel="noopener">' + icon("chat", "width:15px;height:15px") + " " + L("Envoyer ma commande sur WhatsApp", "Send my order on WhatsApp", "أرسل طلبي على واتساب") + "</a>" : "") +
     '<div class="ordbox"><div class="k"><span>' + L("Numéro de commande", "Order number", "رقم الطلب") + "</span><b>" + o.id + "</b></div>" +
     o.items.map(i => '<div class="k"><span>' + esc(i.name) + " × " + i.qty + "</span><span>" + money(i.price * i.qty) + "</span></div>").join("") +
     '<div class="k" style="border-top:1px solid var(--line);margin-top:8px;padding-top:12px"><span>' + L("Total", "Total", "المجموع") + "</span><b>" + money(o.total) + "</b></div>" +
@@ -1426,8 +1695,12 @@ function vSuivi(id) {
           '<span class="st ' + stCls(o.status) + '">' + stName(o.status) + "</span></a>").join("") + "</div>" : "") +
       "</div>";
   }
-  const o = orders.find(x => x.id === id);
-  if (!o) return vSuivi();
+  const o = DB.order(id);
+  if (!o) {
+    if (DB.missed(id)) return vSuivi();
+    DB.fetchTrack(id);
+    return '<div class="wrap" style="padding:70px 0;text-align:center"><div class="eyebrow">' + L("Suivi de commande", "Order tracking", "تتبع الطلب") + '</div><p class="mut mt2">' + L("Recherche de votre commande…", "Looking up your order…", "جارٍ البحث عن طلبك…") + "</p></div>";
+  }
   const idx = statusIdx(o.status);
   const lat = o.track ? o.track.lat : CHARME.store.lat, lon = o.track ? o.track.lon : CHARME.store.lon;
   return '<div class="wrap"><div class="track">' +
@@ -1452,7 +1725,7 @@ function vSuivi(id) {
     '<div class="hr mt2"></div>' +
     '<div class="mt2">' + o.items.map(i => '<div class="sum"><span>' + esc(i.name) + " × " + i.qty + "</span><span>" + money(i.price * i.qty) + "</span></div>").join("") +
     '<div class="sum tot"><span>' + L("Total", "Total", "المجموع") + "</span><b>" + money(o.total) + "</b></div></div>" +
-    '<div class="mt2"><div class="spec"><span>' + L("Livraison", "Delivery", "التوصيل") + "</span><span>" + esc(o.customer.addr) + ", " + esc(o.customer.city) + "</span></div>" +
+    '<div class="mt2"><div class="spec"><span>' + L("Livraison", "Delivery", "التوصيل") + "</span><span>" + esc(o.customer.addr ? o.customer.addr + ", " : "") + esc(o.customer.city) + "</span></div>" +
     '<div class="spec"><span>' + L("Paiement", "Payment", "الدفع") + "</span><span>" + (o.pay === "cod" ? L("À la livraison", "On delivery", "عند الاستلام") : L("Carte", "Card", "بطاقة")) + "</span></div></div>" +
     "</div></div></div>";
 }
@@ -1624,7 +1897,12 @@ function exactMe() {
     "تم رفض تحديد الموقع. يمكنك البحث عن مدينة بدلاً من ذلك."), true), { enableHighAccuracy: true, timeout: 12000 });
 }
 
-function trackGo(n) { n = (n || "").trim().toUpperCase(); const o = DB.data.orders.find(x => x.id.toUpperCase() === n); o ? go("#/suivi/" + o.id) : toast(L("Commande introuvable", "Order not found", "الطلب غير موجود"), true); }
+function trackGo(n) {
+  n = (n || "").trim().toUpperCase();
+  const o = DB.data.orders.find(x => x.id.toUpperCase() === n);
+  if (o) return go("#/suivi/" + o.id);
+  DB.fetchTrack(n).then(ok => ok ? go("#/suivi/" + n) : toast(L("Commande introuvable", "Order not found", "الطلب غير موجود"), true));
+}
 function locateMe(id) {
   if (!navigator.geolocation) return toast(L("Géolocalisation non disponible sur cet appareil", "Geolocation unavailable on this device", "تحديد الموقع غير متاح على هذا الجهاز"), true);
   toast(L("Localisation en cours…", "Locating…", "جارٍ تحديد الموقع…"));
@@ -1644,7 +1922,7 @@ function locateMe(id) {
 }
 function stCls(s) { return s === "delivered" ? "ok" : s === "shipped" ? "sh" : s === "canceled" ? "no" : "wt"; }
 function stName(s) {
-  const m = { pending: [L("En attente", "Pending", "قيد الانتظار")], confirmed: [L("Confirmée", "Confirmed", "مؤكد")], prepared: [L("Préparée", "Prepared", "مجهز")], shipped: [L("Expédiée", "Shipped", "تم الإرسال")], delivered: [L("Livrée", "Delivered", "تم التوصيل")], canceled: [L("Annulée", "Cancelled", "ملغى")] };
+  const m = { pending: [L("À confirmer", "To confirm", "بانتظار التأكيد")], confirmed: [L("Confirmée", "Confirmed", "مؤكد")], prepared: [L("Préparée", "Prepared", "مجهز")], shipped: [L("Expédiée", "Shipped", "تم الإرسال")], delivered: [L("Livrée", "Delivered", "تم التوصيل")], canceled: [L("Annulée", "Cancelled", "ملغى")] };
   return m[s] ? m[s][0] : s;
 }
 
@@ -1891,8 +2169,8 @@ function vApp() {
     '<p>' + L("Les pièces, les prix et la conciergerie dans votre poche — et le suivi GPS de vos achats.", "Pieces, prices and the concierge in your pocket — plus GPS tracking of your purchases.", "القطع والأسعار والكونسيرج في جيبك — مع تتبع GPS لمشترياتك.") + "</p>" +
     '<div class="dl-card">' +
     '<button class="dl-btn p" onclick="' + (apk ? "window.open('" + apk + "','_blank')" : "toast('" + L("L\\'application Android sera disponible ici très bientôt.", "The Android app will be available here very soon.", "تطبيق أندرويد سيكون متاحاً هنا قريباً.") + "',true)") + '">' + icon("download") + " " + L("Télécharger l'application", "Download the app", "تحميل التطبيق") + "</button>" +
-    '<a class="dl-btn s" href="#/accueil">' + icon("globe") + " " + L("Accéder au site", "Go to the website", "الدخول إلى الموقع") + "</a>" +
-    '<a class="dl-btn s" href="#/accueil">' + icon("apple") + " " + L("iPhone — continuer sur le site", "iPhone — continue on the site", "آيفون — تابع على الموقع") + "</a>" +
+    '<a class="dl-btn s" href="#/accueil" onclick="return openSite()">' + icon("globe") + " " + L("Accéder au site", "Go to the website", "الدخول إلى الموقع") + "</a>" +
+    '<a class="dl-btn s" href="#/accueil" onclick="return openSite()">' + icon("apple") + " " + L("iPhone — continuer sur le site", "iPhone — continue on the site", "آيفون — تابع على الموقع") + "</a>" +
     '<div class="dl-meta">Android · ' + L("version", "version", "الإصدار") + " " + CHARME.apkVersion + (CHARME.apkSize && CHARME.apkSize !== "—" ? " · " + CHARME.apkSize : "") + "<br>" +
     L("Sur iPhone, l'application s'ajoute depuis Safari : Partager → Sur l'écran d'accueil.", "On iPhone, add the app from Safari: Share → Add to Home Screen.", "على آيفون، أضف التطبيق من سفاري: مشاركة ← إضافة إلى الشاشة الرئيسية.") + "</div>" +
     "</div>" +
@@ -1935,6 +2213,7 @@ function render() {
   if (!app) return;
   app.innerHTML = router();
   paintCounts();
+  paintChrome();
   const h = location.hash || "";
   if (h.indexOf("suivi/") > -1) {
     mountSat();
@@ -1947,14 +2226,18 @@ function render() {
 }
 
 /* ================================ DÉMARRAGE ================================ */
-function boot() {
-  DB.hydrate();
-  // Réglages enregistrés depuis l'admin du site (même navigateur / même domaine)
+/* Réglages publiés depuis l'administration du site (Firestore ou ce navigateur). */
+function applySettings() {
   const st = DB.data.settings || {};
   ["whatsapp", "phone", "email", "shipping", "freeShipping", "instagram"].forEach(k => { if (st[k] !== undefined && st[k] !== "") CHARME[k] = st[k]; });
   if (st.storeAddr) CHARME.store.addr = st.storeAddr;
   if (st.cardPayment === true) CHARME.cardPayment = true;
   if (st.apkUrl) CHARME.apkUrl = st.apkUrl;
+}
+
+function boot() {
+  DB.hydrate();
+  applySettings();
   const rtl = LANG === "ar";
   document.documentElement.lang = LANG;
   document.documentElement.dir = rtl ? "rtl" : "ltr";
@@ -1964,21 +2247,21 @@ function boot() {
   paintStatic();
   render();
 
-  // Page d'entrée : une seule fois par visite. Si le stockage est refusé, on ne bloque personne.
-  let seen = false;
-  try { seen = !!sessionStorage.getItem("charme.entered"); } catch (e) { seen = true; }
+  // Catalogue en ligne : s'il répond, on repeint avec les données Firestore.
+  // (jamais par-dessus un paiement en cours de saisie)
+  DB.cloud().then(ok => {
+    if (!ok) return;
+    applySettings();
+    paintStatic();
+    if ((location.hash || "").indexOf("#/paiement") < 0 && !$("#ov").classList.contains("on")) render();
+  });
+
+  // Page d'installation : rien du site autour, et jamais l'écran Bienvenue.
+  // Ailleurs : « Bienvenue » une fois par session.
   const intro = document.getElementById("intro");
-  const route0 = (location.hash || "").replace(/^#\/?/, "").split("/")[0];
-  const onInstall = !route0 || route0 === "application";
-  if (onInstall) { try { sessionStorage.setItem("charme.entered", "1"); } catch (e) {} seen = true; }
-  if (intro && !seen) {
-    intro.hidden = false;
-    intro.addEventListener("click", enterSite);
-    document.documentElement.classList.add("intro-ouverte");
-    const ring = document.getElementById("intro-anneau");
-    if (ring) requestAnimationFrame(() => { ring.style.strokeDashoffset = "0"; });
-    setTimeout(() => intro.classList.add("pret"), 1600);
-  }
+  if (intro) intro.addEventListener("click", enterSite);
+  paintChrome();
+  if (!isInstallRoute() && !introSeen()) showIntro();
 
   window.addEventListener("hashchange", () => { closeM(); render(); });
   window.addEventListener("storage", e => {
