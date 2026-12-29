@@ -1371,7 +1371,33 @@ function card(p) {
     '<button class="btn sm block" onclick="quickAdd(' + "'" + p.id + "'" + ')">' + L("Ajouter au panier", "Add to cart", "أضف إلى السلة") + "</button>" +
     "</div></article>";
 }
-function wish(id) { DB.wish.toggle(id); render(); }
+function wish(id) {
+  DB.wish.toggle(id); render();
+  const m = $("#modal");
+  if (m && m.querySelector("[data-wish]")) openWish();
+}
+/* Favoris : les pièces gardées depuis les cœurs (en-tête, fiches, grilles). */
+function openWish() {
+  const list = DB.wish.get().map(P).filter(Boolean);
+  const close = '<button type="button" onclick="closeModal()" aria-label="' + L("Fermer", "Close", "إغلاق") + '" style="color:var(--muted);font-size:22px;line-height:1;padding:0 2px">×</button>';
+  let body;
+  if (list.length) {
+    body = list.map(function (p) {
+      const src = p.img && IMG[p.img] ? IMG[p.img] : "";
+      const ph = src ? '<img src="' + src + '" alt="">' : '<span class="ph">CH</span>';
+      return '<div class="line">' +
+        '<a href="#/produit/' + p.id + '" onclick="closeModal()">' + ph + '</a>' +
+        '<div><a class="nm" href="#/produit/' + p.id + '" onclick="closeModal()">' + esc(pick(p.n)) + '</a>' +
+        '<div class="sm">' + money(unitPrice(p)) + '</div></div>' +
+        '<div class="rt"><button type="button" class="rm" onclick="wish(' + "'" + p.id + "'" + ')">' + L("Retirer", "Remove", "إزالة") + '</button></div>' +
+        '</div>';
+    }).join("");
+  } else {
+    body = '<p class="mut center" style="font-size:13px;padding:22px 0 4px">' + L("Aucun favori pour l'instant.", "No favourites yet.", "لا مفضلة بعد.") + '</p>' +
+      '<a class="btn block mt3" href="#/boutique" onclick="closeModal()">' + L("Découvrir la collection", "Discover the collection", "اكتشف التشكيلة") + '</a>';
+  }
+  openModal('<div data-wish="1"><div class="spread"><h3 style="margin:0">' + L("Favoris", "Favourites", "المفضلة") + '</h3>' + close + '</div>' + body + '</div>');
+}
 
 /* ------------------------------- ACCUEIL ------------------------------- */
 function heroTitle(){ const h=(DB.data.settings&&DB.data.settings.hero)||{}; return h[LANG] || L("La série Élégance", "The Elegance series", "تشكيلة الأناقة"); }
@@ -2527,6 +2553,8 @@ function boot() {
       location.hash = "#/mot-de-passe";
       checkResetCode();
     } else if (qs.get("reset")) {
+      /* retour du lien « mot de passe oublié » déjà traité par Firebase : on confirme */
+      AUTH_NOTE = L("Mot de passe enregistré. Connectez-vous avec votre nouveau mot de passe.", "Password saved. Sign in with your new password.", "تم حفظ كلمة المرور. سجّل الدخول بكلمة المرور الجديدة.");
       try { history.replaceState(null, "", location.pathname + "#/connexion"); } catch (e) {}
       location.hash = "#/connexion";
     }
